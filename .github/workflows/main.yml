@@ -1,0 +1,170 @@
+name: Build OpenWrt/ImmortalWrt with OpenHome OS (JIDU6101 & JIDU6J01)
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: Firmware flavor to build
+        required: true
+        default: openwrt
+        type: choice
+        options:
+          - openwrt
+          - immortalwrt
+          - both
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: ${{ fromJson(github.event_name == 'workflow_dispatch' && inputs.flavor == 'both' && '["openwrt","immortalwrt"]' || (github.event_name == 'workflow_dispatch' && inputs.flavor == 'immortalwrt' && '["immortalwrt"]' || '["openwrt"]')) }}
+        device:
+          - name: jidu6101
+            config: configs/.config-jidu6101
+          - name: jidu6101-mesh
+            config: configs/.config-jidu6101-mesh
+          - name: jidu6j01 # jidu6201/6401/6601/6701
+            config: configs/.config-jidu6j01
+          - name: jidu6j01-mesh # jidu6201/6401/6601/6701
+            config: configs/.config-jidu6j01-mesh
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Extract Source Archive
+        run: |
+          if ! command -v unzip >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y unzip
+          fi
+          ZIP_FILE="openwrt-jidu6101-6J01-openhome-os.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            ZIP_FILE=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: No .zip archive found in repository root." >&2
+            exit 1
+          fi
+          echo "Extracting $ZIP_FILE..."
+          unzip -o "$ZIP_FILE" -x ".git/*" ".github/*"
+          if [ ! -d "configs" ]; then
+            TOP_DIR=$(find . -maxdepth 2 -type d -name configs -printf '%h\n' | head -n 1 || true)
+            if [ -n "$TOP_DIR" ] && [ "$TOP_DIR" != "." ]; then
+              cp -a "$TOP_DIR"/. .
+            fi
+          fi
+          chmod +x openwrt.sh immortalwrt.sh openhome-os.sh
+
+      - name: Do Build
+        env:
+          DEVICE_CONFIG: ${{ matrix.device.config }}
+        run: bash "${{ matrix.flavor }}.sh"
+
+      - name: Build Summary
+        if: always()
+        run: |
+          if [ ! -d "${{ matrix.flavor }}" ]; then
+            echo "Build directory '${{ matrix.flavor }}' not found."
+            exit 0
+          fi
+          cd "${{ matrix.flavor }}"
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Runner Info"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  OS      : $(lsb_release -ds)"
+          echo "  CPU     : $(nproc) cores"
+          echo "  RAM     : $(free -h | awk '/^Mem/{print $2}') total / $(free -h | awk '/^Mem/{print $7}') available"
+          echo "  Disk    : $(df -h . | awk 'NR==2{print $4}') free of $(df -h . | awk 'NR==2{print $2}')"
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Build Target (${{ matrix.flavor }})"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Target   : $(grep 'CONFIG_TARGET_BOARD' .config | cut -d= -f2 | tr -d '"')"
+          echo "  Subtarget: $(grep 'CONFIG_TARGET_SUBTARGET' .config | cut -d= -f2 | tr -d '"')"
+          echo "  Profile  : $(grep 'CONFIG_TARGET_PROFILE' .config | cut -d= -f2 | tr -d '"')"
+          echo "  Kernel   : $(grep 'CONFIG_LINUX_' .config | grep '=y' | cut -d_ -f3- | tr -d '=' | tr -d 'y' | sed 's/_/./g')"
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Build Artifacts"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          tree -L 1 bin/targets/mediatek/filogic/ 2>/dev/null || ls -la bin/targets/mediatek/filogic/ 2>/dev/null || true
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Image Sizes"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          ls -lh bin/targets/mediatek/filogic/*.bin bin/targets/mediatek/filogic/*.ubi 2>/dev/null | awk '{print "  " $5 "  " $9}' || true
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Selected Packages Count"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Total   : $(grep '^CONFIG_PACKAGE_.*=y' .config | wc -l) packages"
+
+          if [ -x staging_dir/host/bin/ccache ]; then
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "  ccache Stats"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            staging_dir/host/bin/ccache -vv --show-stats || true
+          fi
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.flavor }}-${{ matrix.device.name }}
+          path: |
+            ${{ matrix.flavor }}/bin/targets/mediatek/filogic/${{ matrix.flavor }}*.bin
+            ${{ matrix.flavor }}/bin/targets/mediatek/filogic/${{ matrix.flavor }}*.ubi
+            ${{ matrix.flavor }}/bin/targets/mediatek/filogic/sha256sums
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: ${{ fromJson(github.event_name == 'workflow_dispatch' && inputs.flavor == 'both' && '["openwrt","immortalwrt"]' || (github.event_name == 'workflow_dispatch' && inputs.flavor == 'immortalwrt' && '["immortalwrt"]' || '["openwrt"]')) }}
+
+    steps:
+      - name: Download JIDU6101 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.flavor }}-jidu6101
+          path: artifacts
+
+      - name: Download JIDU6J01 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.flavor }}-jidu6j01
+          path: artifacts
+
+      - name: Delete old release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ matrix.flavor }}-latest" --yes --cleanup-tag || true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ matrix.flavor }}-latest
+          name: ${{ matrix.flavor == 'openwrt' && 'OpenWrt + OpenHome OS (Latest)' || 'ImmortalWrt + OpenHome OS (Latest)' }}
+          files: artifacts/**/*
+          make_latest: true
+          body: "Automatically built ${{ matrix.flavor }} firmware with OpenHome OS built-in for JIDU6101 and JIDU6J01 (non-mesh). Mesh builds are available under this run's workflow Artifacts."
